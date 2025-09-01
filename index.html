@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mobile Air Hockey</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: linear-gradient(135deg, #1e3c72, #2a5298);
+            font-family: Arial, sans-serif;
+            height: 100vh;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+
+        #gameContainer {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+            background: linear-gradient(180deg, #0f4c75 0%, #3282b8 50%, #0f4c75 100%);
+            border: 4px solid #fff;
+        }
+
+        #gameCanvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            background: radial-gradient(ellipse at center, rgba(255,255,255,0.1) 0%, transparent 70%);
+        }
+
+        .center-line {
+            position: absolute;
+            top: 50%;
+            left: 0;
+            right: 0;
+            height: 2px;
+            background: rgba(255, 255, 255, 0.5);
+            transform: translateY(-50%);
+            pointer-events: none;
+        }
+
+        .center-circle {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 80px;
+            height: 80px;
+            border: 2px solid rgba(255, 255, 255, 0.5);
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+        }
+
+        .goal {
+            position: absolute;
+            width: 120px;
+            height: 8px;
+            background: rgba(255, 0, 0, 0.7);
+            left: 50%;
+            transform: translateX(-50%);
+            border-radius: 4px;
+        }
+
+        .goal.top {
+            top: 0;
+        }
+
+        .goal.bottom {
+            bottom: 0;
+        }
+
+        .score {
+            position: absolute;
+            font-size: 32px;
+            font-weight: bold;
+            color: white;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+            left: 50%;
+            transform: translateX(-50%);
+        }
+
+        .score.top {
+            top: 20px;
+        }
+
+        .score.bottom {
+            bottom: 20px;
+        }
+
+        .instructions {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 12px;
+            z-index: 100;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas"></canvas>
+        <div class="center-line"></div>
+        <div class="center-circle"></div>
+        <div class="goal top"></div>
+        <div class="goal bottom"></div>
+        <div class="score top" id="topScore">0</div>
+        <div class="score bottom" id="bottomScore">0</div>
+        <div class="instructions">Tocca e trascina per muovere i cerchi</div>
+    </div>
+
+    <script>
+        class AirHockeyGame {
+            constructor() {
+                this.canvas = document.getElementById('gameCanvas');
+                this.ctx = this.canvas.getContext('2d');
+                this.topScoreEl = document.getElementById('topScore');
+                this.bottomScoreEl = document.getElementById('bottomScore');
+                
+                this.resizeCanvas();
+                window.addEventListener('resize', () => this.resizeCanvas());
+                
+                this.initGame();
+                this.setupControls();
+                this.gameLoop();
+            }
+
+            resizeCanvas() {
+                this.canvas.width = window.innerWidth;
+                this.canvas.height = window.innerHeight;
+                this.width = this.canvas.width;
+                this.height = this.canvas.height;
+            }
+
+            initGame() {
+                this.topScore = 0;
+                this.bottomScore = 0;
+                
+                // Giocatori (cerchi)
+                this.playerRadius = 25;
+                this.topPlayer = {
+                    x: this.width / 2,
+                    y: this.height / 4,
+                    radius: this.playerRadius,
+                    color: '#ff6b6b',
+                    glowColor: '#ff9999'
+                };
+                
+                this.bottomPlayer = {
+                    x: this.width / 2,
+                    y: (this.height * 3) / 4,
+                    radius: this.playerRadius,
+                    color: '#4ecdc4',
+                    glowColor: '#7dd3db'
+                };
+
+                // Pallina
+                this.ball = {
+                    x: this.width / 2,
+                    y: this.height / 2,
+                    vx: 0,
+                    vy: 0,
+                    radius: 8,
+                    maxSpeed: 12,
+                    friction: 0.99,
+                    color: '#fff',
+                    trail: []
+                };
+
+                // Touch tracking
+                this.touches = new Map();
+            }
+
+            setupControls() {
+                // Touch events
+                this.canvas.addEventListener('touchstart', (e) => this.handleTouchStart(e));
+                this.canvas.addEventListener('touchmove', (e) => this.handleTouchMove(e));
+                this.canvas.addEventListener('touchend', (e) => this.handleTouchEnd(e));
+
+                // Mouse events per testing su desktop
+                this.canvas.addEventListener('mousedown', (e) => this.handleMouseDown(e));
+                this.canvas.addEventListener('mousemove', (e) => this.handleMouseMove(e));
+                this.canvas.addEventListener('mouseup', (e) => this.handleMouseUp(e));
+
+                this.isDragging = null;
+            }
+
+            handleTouchStart(e) {
+                e.preventDefault();
+                for (let touch of e.changedTouches) {
+                    const rect = this.canvas.getBoundingClientRect();
+                    const x = touch.clientX - rect.left;
+                    const y = touch.clientY - rect.top;
+                    
+                    const player = this.getPlayerAt(x, y);
+                    if (player) {
+                        this.touches.set(touch.identifier, player);
+                    }
+                }
+            }
+
+            handleTouchMove(e) {
+                e.preventDefault();
+                for (let touch of e.changedTouches) {
+                    if (this.touches.has(touch.identifier)) {
+                        const rect = this.canvas.getBoundingClientRect();
+                        const x = touch.clientX - rect.left;
+                        const y = touch.clientY - rect.top;
+                        
+                        const player = this.touches.get(touch.identifier);
+                        this.movePlayer(player, x, y);
+                    }
+                }
+            }
+
+            handleTouchEnd(e) {
+                e.preventDefault();
+                for (let touch of e.changedTouches) {
+                    this.touches.delete(touch.identifier);
+                }
+            }
+
+            handleMouseDown(e) {
+                const rect = this.canvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                
+                this.isDragging = this.getPlayerAt(x, y);
+            }
+
+            handleMouseMove(e) {
+                if (this.isDragging) {
+                    e.preventDefault();
+                    const rect = this.canvas.getBoundingClientRect();
+                    const x = e.clientX - rect.left;
+                    const y = e.clientY - rect.top;
+                    
+                    this.movePlayer(this.isDragging, x, y);
+                }
+            }
+
+            handleMouseUp(e) {
+                this.isDragging = null;
+            }
+
+            getPlayerAt(x, y) {
+                const distTop = Math.sqrt((x - this.topPlayer.x) ** 2 + (y - this.topPlayer.y) ** 2);
+                const distBottom = Math.sqrt((x - this.bottomPlayer.x) ** 2 + (y - this.bottomPlayer.y) ** 2);
+                
+                if (distTop < this.topPlayer.radius) {
+                    return this.topPlayer;
+                }
+                if (distBottom < this.bottomPlayer.radius) {
+                    return this.bottomPlayer;
+                }
+                return null;
+            }
+
+            movePlayer(player, x, y) {
+                // Limita il movimento nella propria metà campo
+                if (player === this.topPlayer) {
+                    // Giocatore superiore: solo nella metà superiore
+                    y = Math.max(player.radius, Math.min(y, this.height / 2 - player.radius));
+                } else {
+                    // Giocatore inferiore: solo nella metà inferiore
+                    y = Math.max(this.height / 2 + player.radius, Math.min(y, this.height - player.radius));
+                }
+                
+                // Limita orizzontalmente
+                x = Math.max(player.radius, Math.min(x, this.width - player.radius));
+                
+                player.x = x;
+                player.y = y;
+            }
+
+            update() {
+                this.updateBall();
+                this.checkCollisions();
+                this.checkGoals();
+            }
+
+            updateBall() {
+                // Applica attrito
+                this.ball.vx *= this.ball.friction;
+                this.ball.vy *= this.ball.friction;
+                
+                // Muovi la pallina
+                this.ball.x += this.ball.vx;
+                this.ball.y += this.ball.vy;
+                
+                // Aggiorna la scia
+                this.ball.trail.push({x: this.ball.x, y: this.ball.y});
+                if (this.ball.trail.length > 10) {
+                    this.ball.trail.shift();
+                }
+                
+                // Rimbalzo sui bordi laterali
+                if (this.ball.x - this.ball.radius < 0 || this.ball.x + this.ball.radius > this.width) {
+                    this.ball.vx *= -0.8;
+                    this.ball.x = Math.max(this.ball.radius, Math.min(this.ball.x, this.width - this.ball.radius));
+                }
+            }
+
+            checkCollisions() {
+                [this.topPlayer, this.bottomPlayer].forEach(player => {
+                    const dx = this.ball.x - player.x;
+                    const dy = this.ball.y - player.y;
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+                    
+                    if (distance < this.ball.radius + player.radius) {
+                        // Calcola l'angolo di rimbalzo
+                        const angle = Math.atan2(dy, dx);
+                        const speed = Math.min(Math.sqrt(this.ball.vx ** 2 + this.ball.vy ** 2) + 3, this.ball.maxSpeed);
+                        
+                        // Imposta la nuova velocità
+                        this.ball.vx = Math.cos(angle) * speed;
+                        this.ball.vy = Math.sin(angle) * speed;
+                        
+                        // Allontana la pallina dal giocatore
+                        const overlap = this.ball.radius + player.radius - distance;
+                        this.ball.x += Math.cos(angle) * overlap;
+                        this.ball.y += Math.sin(angle) * overlap;
+                    }
+                });
+            }
+
+            checkGoals() {
+                const goalWidth = 120;
+                const goalX = this.width / 2 - goalWidth / 2;
+                
+                // Goal superiore
+                if (this.ball.y - this.ball.radius < 0 && 
+                    this.ball.x > goalX && this.ball.x < goalX + goalWidth) {
+                    this.bottomScore++;
+                    this.bottomScoreEl.textContent = this.bottomScore;
+                    this.resetBall();
+                }
+                
+                // Goal inferiore
+                if (this.ball.y + this.ball.radius > this.height && 
+                    this.ball.x > goalX && this.ball.x < goalX + goalWidth) {
+                    this.topScore++;
+                    this.topScoreEl.textContent = this.topScore;
+                    this.resetBall();
+                }
+                
+                // Rimbalzo sui bordi non-goal
+                if (this.ball.y - this.ball.radius < 0 || this.ball.y + this.ball.radius > this.height) {
+                    this.ball.vy *= -0.8;
+                    this.ball.y = Math.max(this.ball.radius, Math.min(this.ball.y, this.height - this.ball.radius));
+                }
+            }
+
+            resetBall() {
+                this.ball.x = this.width / 2;
+                this.ball.y = this.height / 2;
+                this.ball.vx = (Math.random() - 0.5) * 4;
+                this.ball.vy = (Math.random() - 0.5) * 4;
+                this.ball.trail = [];
+            }
+
+            draw() {
+                // Pulisci il canvas
+                this.ctx.fillStyle = 'rgba(15, 76, 117, 0.1)';
+                this.ctx.fillRect(0, 0, this.width, this.height);
+                
+                // Disegna la scia della pallina
+                this.ctx.globalAlpha = 0.3;
+                for (let i = 0; i < this.ball.trail.length; i++) {
+                    const point = this.ball.trail[i];
+                    const alpha = i / this.ball.trail.length;
+                    this.ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.5})`;
+                    this.ctx.beginPath();
+                    this.ctx.arc(point.x, point.y, this.ball.radius * alpha, 0, Math.PI * 2);
+                    this.ctx.fill();
+                }
+                this.ctx.globalAlpha = 1;
+                
+                // Disegna i giocatori
+                this.drawPlayer(this.topPlayer);
+                this.drawPlayer(this.bottomPlayer);
+                
+                // Disegna la pallina
+                this.drawBall();
+            }
+
+            drawPlayer(player) {
+                // Ombra
+                this.ctx.save();
+                this.ctx.shadowColor = 'rgba(0, 0, 0, 0.3)';
+                this.ctx.shadowBlur = 15;
+                this.ctx.shadowOffsetY = 5;
+                
+                // Bagliore
+                const gradient = this.ctx.createRadialGradient(
+                    player.x, player.y, 0,
+                    player.x, player.y, player.radius * 2
+                );
+                gradient.addColorStop(0, player.glowColor);
+                gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                
+                this.ctx.fillStyle = gradient;
+                this.ctx.beginPath();
+                this.ctx.arc(player.x, player.y, player.radius * 1.5, 0, Math.PI * 2);
+                this.ctx.fill();
+                
+                // Giocatore
+                this.ctx.fillStyle = player.color;
+                this.ctx.beginPath();
+                this.ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+                this.ctx.fill();
+                
+                // Bordo
+                this.ctx.strokeStyle = '#fff';
+                this.ctx.lineWidth = 2;
+                this.ctx.stroke();
+                
+                this.ctx.restore();
+            }
+
+            drawBall() {
+                this.ctx.save();
+                this.ctx.shadowColor = 'rgba(0, 0, 0, 0.3)';
+                this.ctx.shadowBlur = 10;
+                this.ctx.shadowOffsetY = 3;
+                
+                // Bagliore della pallina
+                const gradient = this.ctx.createRadialGradient(
+                    this.ball.x, this.ball.y, 0,
+                    this.ball.x, this.ball.y, this.ball.radius * 2
+                );
+                gradient.addColorStop(0, 'rgba(255, 255, 255, 0.8)');
+                gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                
+                this.ctx.fillStyle = gradient;
+                this.ctx.beginPath();
+                this.ctx.arc(this.ball.x, this.ball.y, this.ball.radius * 2, 0, Math.PI * 2);
+                this.ctx.fill();
+                
+                // Pallina
+                this.ctx.fillStyle = this.ball.color;
+                this.ctx.beginPath();
+                this.ctx.arc(this.ball.x, this.ball.y, this.ball.radius, 0, Math.PI * 2);
+                this.ctx.fill();
+                
+                this.ctx.restore();
+            }
+
+            gameLoop() {
+                this.update();
+                this.draw();
+                requestAnimationFrame(() => this.gameLoop());
+            }
+        }
+
+        // Avvia il gioco quando la pagina è caricata
+        window.addEventListener('load', () => {
+            new AirHockeyGame();
+        });
+
+        // Previeni il comportamento di default per il touch
+        document.addEventListener('touchmove', function(e) {
+            e.preventDefault();
+        }, { passive: false });
+    </script>
+</body>
+</html>
